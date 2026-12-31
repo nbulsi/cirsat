@@ -1,10 +1,12 @@
 #ifndef CIRSAT_AIG_HPP
 #define CIRSAT_AIG_HPP
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -23,6 +25,23 @@ struct Watch_Values {
     bool input1;
     bool input2;
     bool output;
+};
+
+struct Watch_points {
+    bool input1;
+    bool input2;
+    bool output;
+};
+
+struct AndWatchData {
+    Watch_Values bad_values{};
+    Watch_points watched_pins{};
+};
+
+// Record watch insertions so a sweep can undo them between outputs.
+struct IiPushLog {
+    uint8_t val;
+    GateId node;
 };
 
 struct gate {
@@ -110,8 +129,6 @@ class aig_ntk
             std::swap( left, right );
         }
 
-        assert( left.index != right.index && "AND gate cannot have same inputs" );
-
         gate node;
         node.children[0] = left.data;
         node.children[1] = right.data;
@@ -145,24 +162,24 @@ class aig_ntk
         return m_gates;
     }
 
-    const void set_num_pis( const uint32_t& num_pis )
+    void set_num_pis( const uint32_t& num_pis )
     {
         m_num_pis = num_pis;
         m_inputs.reserve( num_pis );
     }
 
-    const void set_num_pos( const uint32_t& num_pos )
+    void set_num_pos( const uint32_t& num_pos )
     {
         m_num_pos = num_pos;
         m_outputs.reserve( num_pos );
     }
-    const void set_num_gates( const uint32_t& num_gates )
+    void set_num_gates( const uint32_t& num_gates )
     {
         m_num_gates = num_gates;
         m_gates.reserve( num_gates );
     }
 
-    const void add_gate( const gate& gate )
+    void add_gate( const gate& gate )
     {
         m_gates.push_back( gate );
     }
@@ -192,12 +209,9 @@ class aig_ntk
         return data & 1;
     }
 
-    GateId create_or_learning_gate( const std::vector<GateId>& inputs, const std::vector<bool>& watched_values,
-                                    Indirect_ImplicationTable& iitable,
-                                    std::unordered_map<GateId, std::vector<bool>>& learn_watch_vals )
+    GateId create_learning_gate( const std::vector<GateId>& inputs )
     {
         assert( !inputs.empty() );
-        assert( inputs.size() == watched_values.size() );
         gate node;
         node.type = GateType::OR;
 
@@ -207,34 +221,75 @@ class aig_ntk
 
         node.children[0] = inputs[0];
         node.children[1] = inputs.size() > 1 ? inputs[1] : inputs[0];
-
         node.fanins = inputs;
 
-        for ( GateId in : inputs )
-        {
-            m_gates[in].outputs.push_back( new_id );
-            m_gates[in].info[0]++;
-        }
-
         m_gates.push_back( node );
+        return new_id;
+    }
 
-        std::vector<bool> wv( inputs.size() );
-        for ( size_t i = 0; i < inputs.size(); i++ )
-            wv[i] = watched_values[i];
-        learn_watch_vals[new_id] = std::move( wv );
-
-        for ( size_t i = 0; i < inputs.size(); i++ )
+    // The original four-argument API records all fanouts and watches every input.
+    GateId create_or_learning_gate( const std::vector<GateId>& inputs, const std::vector<bool>& watched_values,
+                                    Indirect_ImplicationTable& iitable,
+                                    std::unordered_map<GateId, std::vector<bool>>& learn_watch_vals )
+    {
+        assert( !inputs.empty() && inputs.size() == watched_values.size() );
+        const auto id = create_learning_gate( inputs );
+        learn_watch_vals[id] = watched_values;
+        for ( size_t i = 0; i < inputs.size(); ++i )
         {
-            GateId in = inputs[i];
-            bool watch_val = watched_values[i];
-            iitable[watch_val][in].push_back( new_id );
+            const auto input = inputs[i];
+            m_gates[input].outputs.push_back( id );
+            ++m_gates[input].info[0];
+            iitable[watched_values[i]][input].push_back( id );
         }
+        return id;
+    }
 
+    // Sweep uses temporary watched gates. Do not add them to the original fanout lists.
+    GateId create_or_learning_gate( const std::vector<GateId>& inputs, const std::vector<bool>& watched_values,
+                                    Indirect_ImplicationTable& iitable,
+                                    std::unordered_map<GateId, std::vector<bool>>& learn_watch_vals,
+                                    std::unordered_map<GateId, std::vector<bool>>& learn_watch_points,
+                                    std::vector<IiPushLog>* ii_push_log = nullptr )
+    {
+        assert( inputs.size() == watched_values.size() );
+        GateId new_id = create_learning_gate( inputs );
+        learn_watch_vals[new_id] = watched_values;
+
+        std::vector<bool> points( inputs.size(), false );
+
+        for ( size_t i = 0; i < std::min<size_t>( 2, inputs.size() ); ++i )
+        {
+            points[i] = true;
+            iitable[watched_values[i]][inputs[i]].push_back( new_id );
+            if ( ii_push_log )
+                ii_push_log->push_back( IiPushLog{ static_cast<uint8_t>( watched_values[i] ), inputs[i] } );
+        }
+        learn_watch_points[new_id] = std::move( points );
         return new_id;
     }
 
     void build_implication_table( Direct_ImplicationTable& ditable, Indirect_ImplicationTable& iitable,
                                   std::unordered_map<GateId, Watch_Values>& watch_vals ) const
+    {
+        initialize_implications(
+            ditable, iitable, [&]( GateId id, Watch_Values values ) { watch_vals[id] = values; }, true );
+    }
+
+    template <class DirectTable, class IndirectTable>
+    void build_implication_table( DirectTable& ditable, IndirectTable& iitable,
+                                  std::vector<AndWatchData>& and_watches ) const
+    {
+        and_watches.resize( m_gates.size() );
+        initialize_implications(
+            ditable, iitable,
+            [&]( GateId id, Watch_Values values ) { and_watches[id] = { values, { true, false, true } }; }, false );
+    }
+
+  private:
+    template <class DirectTable, class IndirectTable, class SetValues>
+    void initialize_implications( DirectTable& ditable, IndirectTable& iitable, SetValues set_values,
+                                  bool watch_all_pins ) const
     {
         size_t num_gates = m_gates.size();
         for ( int val = 0; val < 2; val++ )
@@ -246,30 +301,35 @@ class aig_ntk
             const gate& g = m_gates[id];
             GateId a = data_to_index( g.children[0] );
             GateId b = data_to_index( g.children[1] );
-            bool a_neg = data_to_complement( g.children[0] );
-            bool b_neg = data_to_complement( g.children[1] );
-            watch_vals[id].input1 = !a_neg;
-            watch_vals[id].input2 = !b_neg;
-            watch_vals[id].output = false;
+            bool a_wv = !data_to_complement( g.children[0] );
+            bool b_wv = !data_to_complement( g.children[1] );
+            constexpr bool id_wv = false;
+            set_values( id, { a_wv, b_wv, id_wv } );
 
-            bool is_output = false;
-            GateId po_data;
-            bool a_wv = watch_vals[id].input1;
-            bool b_wv = watch_vals[id].input2;
-            bool id_wv = watch_vals[id].output;
-            // if a/b==0, then z = 0
+            // Both solving modes use the same direct implications.
             ditable[a][!a_wv].emplace_back( id, id_wv );
             ditable[b][!b_wv].emplace_back( id, id_wv );
-            // if z==1, then a==1&b==1
             ditable[id][!id_wv].emplace_back( a, a_wv );
             ditable[id][!id_wv].emplace_back( b, b_wv );
 
-            // if a==1&&b==1, then z==1,is not here, indirect_implication
-
-            iitable[a_wv][a].push_back( id );
-            iitable[b_wv][b].push_back( id );
-            iitable[id_wv][id].push_back( id );
+            // CDCL can move its two watches. The sweep engine needs all three pins.
+            iitable[a_wv][a].emplace_back( id );
+            if ( watch_all_pins )
+                iitable[b_wv][b].emplace_back( id );
+            iitable[id_wv][id].emplace_back( id );
         }
+    }
+
+  public:
+    bool is_pi_fast( GateId id ) const
+    {
+        return id != 0 && id <= m_num_pis;
+    }
+
+    // Restore the original gate count between sweep queries.
+    void rollback_to( size_t sz )
+    {
+        m_gates.resize( sz );
     }
 
   private:

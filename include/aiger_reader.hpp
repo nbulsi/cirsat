@@ -5,11 +5,12 @@
  * @author Zhufei Chu
  */
 
-#include "aig.hpp"
-#include <lorina/aiger.hpp>
-
 #ifndef CIRSAT_AIGER_READER_HPP
 #define CIRSAT_AIGER_READER_HPP
+
+#include "aig.hpp"
+#include <lorina/aiger.hpp>
+#include <stdexcept>
 
 namespace cirsat {
 
@@ -22,9 +23,10 @@ template <typename Ntk> class aiger_reader : public lorina::aiger_reader
 
     void process_outputs() const
     {
-        for ( auto out : outputs )
+        for ( const auto lit : outputs )
         {
-            auto const lit = std::get<0>( out );
+            if ( ( lit >> 1 ) >= _ntk.get_gates().size() )
+                throw std::invalid_argument( "Output refers to an undefined AIG gate" );
             auto gate = _ntk.get_gates()[lit >> 1];
             if ( lit & 1 )
             {
@@ -37,7 +39,9 @@ template <typename Ntk> class aiger_reader : public lorina::aiger_reader
     void on_header( uint64_t, uint64_t num_inputs, uint64_t num_latches, uint64_t num_outputs,
                     uint64_t num_ands ) const override
     {
-        assert( num_latches == 0 && "This solver does not support latches" );
+        if ( num_latches != 0 )
+            throw std::invalid_argument( "Only combinational AIGER circuits are supported" );
+        outputs.clear();
 
         _ntk.set_num_pis( static_cast<uint32_t>( num_inputs ) );
         _ntk.set_num_pos( static_cast<uint32_t>( num_outputs ) );
@@ -51,10 +55,16 @@ template <typename Ntk> class aiger_reader : public lorina::aiger_reader
         }
     }
 
+    void on_input( unsigned index, unsigned lit ) const override
+    {
+        if ( lit != 2u * ( index + 1u ) )
+            throw std::invalid_argument( "AIG inputs must have consecutive indices" );
+    }
+
     void on_and( unsigned index, unsigned left_lit, unsigned right_lit ) const override
     {
-        (void)index;
-        assert( _ntk.get_gates().size() == index );
+        if ( index != _ntk.get_gates().size() || ( left_lit >> 1 ) >= index || ( right_lit >> 1 ) >= index )
+            throw std::invalid_argument( "Expected topologically ordered AIG gates" );
 
         auto left = _ntk.get_gates()[left_lit >> 1];
         if ( left_lit & 1 )
@@ -79,12 +89,17 @@ template <typename Ntk> class aiger_reader : public lorina::aiger_reader
     {
         (void)index;
 
-        outputs.emplace_back( lit, "" );
+        outputs.push_back( lit );
+        // With no AND gates, there will be no on_and callback to finish the outputs.
+        if ( _ntk.get_num_gates() == 0 && outputs.size() == _ntk.get_num_pos() )
+        {
+            process_outputs();
+        }
     }
 
   private:
     Ntk& _ntk;
-    mutable std::vector<std::tuple<unsigned, std::string>> outputs;
+    mutable std::vector<unsigned> outputs;
 };
 
 } // namespace cirsat

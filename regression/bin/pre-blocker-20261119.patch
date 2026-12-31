@@ -1,0 +1,16 @@
+--- a/include/aig_solver.hpp
++++ b/include/aig_solver.hpp
+@@ -203,4 +203,6 @@
+                  GateId out_id = m_ntk.data_to_index(out);
+                  bool out_comp =m_ntk.data_to_complement(out);
++                 if (out_id == 0 && !out_comp)
++                     return false;
+                  bool out_val =!out_comp;
+                  cur_level = 0;
+--- a/include/aiger_reader.hpp
++++ b/include/aiger_reader.hpp
+@@ -86,2 +86,4 @@
+          outputs.emplace_back(lit, "");
++         if (lit == 0 && _ntk.get_num_gates() == 0)
++             _ntk.create_po(_ntk.get_gates()[0]);
+      }

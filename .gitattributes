@@ -1,0 +1,9 @@
+Makefile text eol=lf
+*.aig binary
+*.aiger binary
+*.py text eol=lf
+regression/run text eol=lf
+regression/suites/* text eol=lf
+regression/bin/linux-x86_64/* binary
+regression/bin/SHA256SUMS text eol=lf
+regression/bin/licenses/* -text
