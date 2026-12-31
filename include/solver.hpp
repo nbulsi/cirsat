@@ -29,6 +29,10 @@ class Solver
 
     // Solve the loaded circuit
     std::pair<bool, std::optional<std::vector<bool>>> solve();
+    std::pair<bool, std::optional<std::vector<bool>>> solve( bool check_frontier );
+
+    // Solve each primary output separately using the sweep engine.
+    void sweep();
 
   private:
     struct Impl;

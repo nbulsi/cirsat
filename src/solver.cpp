@@ -7,9 +7,13 @@
 #include "solver.hpp"
 #include "aig.hpp"
 #include "aig_dpll_solver.hpp"
+#include "aig_sweeper.hpp"
 #include "aiger_reader.hpp"
+#include "solver_statistics.hpp"
 #include <fstream>
 #include <lorina/aiger.hpp>
+#include <stdexcept>
+#include <string_view>
 
 namespace cirsat {
 
@@ -28,17 +32,30 @@ Solver::~Solver()
 
 bool Solver::load_aiger( const std::string& filename )
 {
-    cirsat::aiger_reader<cirsat::aig_ntk> reader( pimpl->network );
-    std::ifstream file( filename );
-    if ( !file.is_open() )
+    std::ifstream file( filename, std::ios::binary );
+    char magic[3];
+    if ( !file.read( magic, sizeof( magic ) ) )
+        return false;
+
+    file.seekg( 0 );
+    scoped_solver_timer timer( timing_phase::aiger_parse );
+    // Parse into a fresh network so repeated loads cannot mix two circuits.
+    aig_ntk network;
+    aiger_reader<aig_ntk> reader( network );
+    try
+    {
+        const auto result = std::string_view( magic, sizeof( magic ) ) == "aag"
+                                ? lorina::read_ascii_aiger( file, reader )
+                                : lorina::read_aiger( file, reader );
+        if ( result != lorina::return_code::success )
+            return false;
+    }
+    catch ( const std::invalid_argument& )
     {
         return false;
     }
-
-    auto result = lorina::read_aiger( file, reader );
-    file.close();
-
-    return result == lorina::return_code::success;
+    pimpl->network = std::move( network );
+    return true;
 }
 
 aig_ntk const& Solver::network() const
@@ -48,7 +65,20 @@ aig_ntk const& Solver::network() const
 
 std::pair<bool, std::optional<std::vector<bool>>> Solver::solve()
 {
-    return cirsat::solve_aig( pimpl->network );
+    return solve( false );
+}
+
+std::pair<bool, std::optional<std::vector<bool>>> Solver::solve( bool check_frontier )
+{
+    return solve_aig( pimpl->network, check_frontier );
+}
+
+void Solver::sweep()
+{
+    // Sweeping creates temporary learning gates. Keep the loaded circuit intact.
+    auto network = pimpl->network;
+    aig_sweep_solver sweeper( network );
+    solve_sweep( sweeper, network.get_num_pos() );
 }
 
 } // namespace cirsat

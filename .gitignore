@@ -62,6 +62,7 @@ CMakeFiles/
 cmake_install.cmake
 install_manifest.txt
 Makefile
+!/Makefile
 
 # Dependency directories
 /deps/
@@ -69,3 +70,9 @@ Makefile
 
 # Debug files
 *.dSYM/
+
+# Legacy quick inputs and generated regression files stay local.
+/regression/cases/
+/regression/benchmarks/**/*.cnf
+__pycache__/
+*.pyc

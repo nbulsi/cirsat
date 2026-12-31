@@ -19,7 +19,7 @@ TEST_CASE( "read and parse local AIGER file", "[aiger_reader]" )
 
     aiger_reader<aig_ntk> reader( network );
 
-    std::string file_path = "../benchmarks/aiger/c6288.aiger";
+    const std::string file_path = CIRSAT_BENCHMARK_DIR "/aiger/UNSAT/ISCAS85/c6288.aiger";
 
     std::ifstream file( file_path );
     REQUIRE( file.is_open() );

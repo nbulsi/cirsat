@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+umask 077
+ulimit -c 0
+exec python3 -B -S -u "$(dirname "$0")/regression.py" "$@"
